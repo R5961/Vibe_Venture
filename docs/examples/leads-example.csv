@@ -1,0 +1,4 @@
+﻿id;name;email;project;stage;link;description;createdAt;status
+"7bd9b7a0-1c1b-4b0e-9a57-3e2b0e5c9f11";"Анна Ковалёва";"anna@example.com";"Vision OCR";"mvp";"https://github.com/example/vision-ocr";"Разбираем сканы накладных и достаём из них табличные данные для бухгалтерии.";"2026-01-08T09:12:00.000Z";"sent"
+"c1a9e0f2-5d6f-4d0a-8d0e-1e2c3b4a5f66";"Борис Лебедев";"boris@example.com";"Voice Kit";"prototype";"https://demo.example.com/voice-kit";"Голосовой интерфейс для сортировки обращений в поддержке без операторов.";"2026-01-10T14:35:00.000Z";"sent"
+"3f0d8b61-9a4c-4c7a-b2e0-7c1f2d8e9a33";"Мария Соколова";"maria@example.com";"DocFlow";"idea";"";"Помогаем юристам находить противоречия в договорах и подсвечивать риски.";"2026-01-12T18:05:00.000Z";"sent"
