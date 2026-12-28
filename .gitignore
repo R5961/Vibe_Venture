@@ -4,14 +4,12 @@ node_modules/
 # build output
 dist/
 dist-ssr/
+*.tsbuildinfo
 
 # test artifacts
 coverage/
 playwright-report/
 test-results/
-blob-report/
-.playwright/
-
 # logs
 *.log
 npm-debug.log*
@@ -32,3 +30,5 @@ Thumbs.db
 # local exports
 leads.json
 vibe-venture-leads.csv
+
+
