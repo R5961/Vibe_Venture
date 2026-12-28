@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test.describe('Vibe Venture — сценарий «понял → узнал → оставил заявку»', () => {
   test('проходит по блокам и отправляет заявку', async ({ page }) => {
@@ -72,6 +72,118 @@ test.describe('Vibe Venture — сценарий «понял → узнал →
     await page.reload();
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expect(page.locator('#leads')).toBeVisible();
+  });
+});
+
+test.describe('Заявка: отправка в API и ошибочные состояния', () => {
+  async function fillForm(form: Locator) {
+    await form.getByLabel(/Имя/).fill('Анна');
+    await form.getByLabel(/Email/).fill('anna@example.com');
+    await form.getByLabel(/Название проекта/).fill('Vision OCR');
+    await form.getByLabel(/Стадия проекта/).selectOption('mvp');
+    await form.getByLabel(/Ссылка на проект/).fill('https://vision-ocr.example');
+    await form
+      .getByLabel(/Проблема и решение/)
+      .fill('Разбираем сканы накладных и достаём из них табличные данные для бухгалтерии.');
+  }
+
+  test('валидная заявка уходит в POST /api/leads и сохраняется в «Мои заявки»', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const requestPromise = page.waitForRequest(
+      (request) => request.url().endsWith('/api/leads') && request.method() === 'POST',
+    );
+    const responsePromise = page.waitForResponse(
+      (response) => response.url().endsWith('/api/leads') && response.request().method() === 'POST',
+    );
+
+    const form = page.locator('#form');
+    await form.scrollIntoViewIfNeeded();
+    await fillForm(form);
+    await form.getByRole('button', { name: /Отправить заявку/ }).click();
+
+    // Запрос реально ушёл в API-роут, а сервер ответил 201.
+    const request = await requestPromise;
+    expect(request.postDataJSON()).toMatchObject({
+      name: 'Анна',
+      email: 'anna@example.com',
+      project: 'Vision OCR',
+      stage: 'mvp',
+      link: 'https://vision-ocr.example',
+    });
+    const response = await responsePromise;
+    expect(response.status()).toBe(201);
+
+    await expect(page.getByText('Заявка получена')).toBeVisible();
+    await expect(page.locator('#leads').getByRole('heading', { name: 'Vision OCR' })).toBeVisible();
+  });
+
+  test('422 от API показывает ошибку у поля и не сохраняет заявку', async ({ page }) => {
+    await page.goto('/');
+
+    await page.route('**/api/leads', async (route) => {
+      await route.fulfill({
+        status: 422,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          message: 'Проверьте заполнение формы: в заявке есть ошибки.',
+          errors: { email: 'Проверьте адрес: похоже, в нём опечатка' },
+        }),
+      });
+    });
+
+    const form = page.locator('#form');
+    await form.scrollIntoViewIfNeeded();
+    await fillForm(form);
+    await form.getByRole('button', { name: /Отправить заявку/ }).click();
+
+    await expect(form.getByText('Проверьте адрес: похоже, в нём опечатка')).toBeVisible();
+    await expect(page.getByText('Заявка получена')).toHaveCount(0);
+    await expect(page.locator('#leads').getByRole('heading', { name: 'Vision OCR' })).toHaveCount(0);
+  });
+
+  test('сетевая ошибка показывает понятное сообщение без текста исключения', async ({ page }) => {
+    await page.goto('/');
+
+    await page.route('**/api/leads', async (route) => {
+      await route.abort('failed');
+    });
+
+    const form = page.locator('#form');
+    await form.scrollIntoViewIfNeeded();
+    await fillForm(form);
+    await form.getByRole('button', { name: /Отправить заявку/ }).click();
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toContainText('Не удалось отправить заявку');
+    await expect(alert).not.toContainText('Failed to fetch');
+    await expect(page.getByText('Заявка получена')).toHaveCount(0);
+    await expect(page.locator('#leads').getByRole('heading', { name: 'Vision OCR' })).toHaveCount(0);
+  });
+
+  test('ошибка сервера 500 показывает понятное сообщение и не сохраняет заявку', async ({ page }) => {
+    await page.goto('/');
+
+    await page.route('**/api/leads', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: false }),
+      });
+    });
+
+    const form = page.locator('#form');
+    await form.scrollIntoViewIfNeeded();
+    await fillForm(form);
+    await form.getByRole('button', { name: /Отправить заявку/ }).click();
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toContainText('Сервис приёма заявок временно недоступен');
+    await expect(page.getByText('Заявка получена')).toHaveCount(0);
+    await expect(page.locator('#leads').getByRole('heading', { name: 'Vision OCR' })).toHaveCount(0);
   });
 });
 
