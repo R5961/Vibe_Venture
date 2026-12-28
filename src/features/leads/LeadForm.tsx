@@ -6,8 +6,15 @@ import {
   isStorageAvailable,
   StorageUnavailableError,
 } from './leadsRepository';
-import { validateLead, toLeadDraft, type LeadErrors, type LeadValues } from './validateLead';
+import {
+  validateLead,
+  toLeadDraft,
+  toLeadValues,
+  type LeadErrors,
+  type LeadValues,
+} from './validateLead';
 import { notifyLeadsChanged } from './leadsStore';
+import { submitLead, type LeadApiResult } from './leadsApi';
 
 const EMPTY_VALUES: LeadValues = {
   name: '',
@@ -18,16 +25,24 @@ const EMPTY_VALUES: LeadValues = {
   description: '',
 };
 
+type SubmitFn = (
+  payload: Parameters<typeof submitLead>[0],
+) => Promise<LeadApiResult>;
+
 interface LeadFormProps {
   onSuccess?: () => void;
+  /** Точка внедрения отправки для тестов. По умолчанию — реальный API-роут. */
+  submitLeadImpl?: SubmitFn;
 }
 
-export function LeadForm({ onSuccess }: LeadFormProps) {
+export function LeadForm({ onSuccess, submitLeadImpl = submitLead }: LeadFormProps) {
   const [values, setValues] = useState<LeadValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<LeadErrors>({});
   const [submitted, setSubmitted] = useState(false);
   const [success, setSuccess] = useState(false);
   const [storageError, setStorageError] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const idBase = useId();
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -37,6 +52,7 @@ export function LeadForm({ onSuccess }: LeadFormProps) {
     if (submitted) {
       setErrors(validateLead(nextValues));
     }
+    if (submitError) setSubmitError(null);
   }
 
   function fieldId(field: keyof LeadValues) {
@@ -47,34 +63,64 @@ export function LeadForm({ onSuccess }: LeadFormProps) {
     return `${idBase}-${field}-error`;
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function focusFirstInvalid(nextErrors: LeadErrors) {
+    const firstField = Object.keys(nextErrors)[0] as keyof LeadValues | undefined;
+    if (!firstField) return;
+    const element = formRef.current?.querySelector<HTMLElement>(`#${fieldId(firstField)}`);
+    element?.focus();
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     setSubmitted(true);
     setSuccess(false);
+    setSubmitError(null);
 
+    // 1. Клиентская проверка (Zod): очевидные ошибки ловим до запроса.
     const nextErrors = validateLead(values);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
-      const firstField = Object.keys(nextErrors)[0] as keyof LeadValues;
-      const element = formRef.current?.querySelector<HTMLElement>(`#${fieldId(firstField)}`);
-      element?.focus();
+      focusFirstInvalid(nextErrors);
       return;
     }
 
+    // 2. Отправка в API-роут. Сервер повторно валидирует через Zod.
+    setSubmitting(true);
     try {
-      leadsRepository.add(toLeadDraft(values));
-      notifyLeadsChanged();
+      const payload = toLeadValues(values);
+      const result = await submitLeadImpl(payload);
+
+      if (!result.ok) {
+        if (result.kind === 'validation') {
+          const serverErrors = result.errors as LeadErrors;
+          setErrors(serverErrors);
+          focusFirstInvalid(serverErrors);
+        }
+        setSubmitError(result.message);
+        return;
+      }
+
+      // 3. Успех: показываем результат и дублируем заявку в «Мои заявки» (F-10).
+      try {
+        leadsRepository.add(toLeadDraft(values));
+        notifyLeadsChanged();
+        setStorageError(false);
+      } catch (error) {
+        if (error instanceof StorageUnavailableError) {
+          setStorageError(true);
+        } else {
+          setStorageError(isStorageAvailable() === false);
+        }
+      }
+
       setValues(EMPTY_VALUES);
       setErrors({});
+      setSubmitted(false);
       setSuccess(true);
-      setStorageError(false);
       onSuccess?.();
-    } catch (error) {
-      if (error instanceof StorageUnavailableError) {
-        setStorageError(true);
-      } else {
-        setStorageError(isStorageAvailable() === false);
-      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -94,6 +140,12 @@ export function LeadForm({ onSuccess }: LeadFormProps) {
             <p className="form__success-title">{formContent.successTitle}</p>
             <p className="form__success-text">{formContent.successText}</p>
           </div>
+        )}
+
+        {submitError && (
+          <p className="form__warning" role="alert">
+            {submitError}
+          </p>
         )}
 
         {storageError && (
@@ -272,8 +324,13 @@ export function LeadForm({ onSuccess }: LeadFormProps) {
           </div>
 
           <div className="form__footer">
-            <button type="submit" className="btn btn--primary">
-              {formContent.submitLabel}
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={submitting}
+              aria-busy={submitting}
+            >
+              {submitting ? 'Отправляем…' : formContent.submitLabel}
               <Icon name="arrow-right" size={18} />
             </button>
             <p className="form__note">{formContent.demoNote}</p>

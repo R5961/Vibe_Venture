@@ -1,10 +1,12 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { leadsApiPlugin } from './plugins/leadsApiPlugin.ts';
 
-// Vibe Venture — один фронтенд-проект без бэкенда (см. docs/LEGEND_AND_MVP.md, ADR-1).
+// Vibe Venture — фронтенд + API-роут заявок на Vite dev/preview-сервере
+// (POST /api/leads, см. plugins/leadsApiPlugin.ts и docs/LEGEND_AND_MVP.md).
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), leadsApiPlugin()],
   server: {
     port: 5173,
     strictPort: false,
