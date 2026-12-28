@@ -52,8 +52,9 @@ Vibe_Venture/
 │  ├─ leadsApiPlugin.ts      # API-роут POST/GET /api/leads + серверная Zod-валидация
 │  └─ leadsSqliteStore.ts    # локальное SQLite-хранилище (.data/leads.sqlite)
 ├─ scripts/
-│  ├─ export-leads-csv.mjs   # CSV-выгрузка заявок
-│  └─ list-leads-sqlite.mjs  # просмотр заявок в SQLite для приёмки
+│  ├─ export-leads-csv-sqlite.mjs  # CSV-выгрузка заявок из SQLite (основной способ)
+│  ├─ export-leads-csv.mjs         # CSV-выгрузка заявок из JSON (для переноса)
+│  └─ list-leads-sqlite.mjs        # просмотр заявок в SQLite для приёмки
 ├─ tests/                    # e2e-сценарии Playwright
 ├─ index.html                # HTML-шаблон (title, description, lang="ru")
 ├─ package.json              # скрипты и зависимости
@@ -94,6 +95,7 @@ npm run preview      # локальный просмотр собранной в
 npm run lint         # проверка линтером
 npm run test         # unit-тесты (Vitest)
 npm run test:e2e     # e2e-тесты (Playwright)
+npm run export:csv   # CSV-выгрузка заявок из SQLite (.data/leads.sqlite)
 ```
 
 ### Windows (PowerShell)
@@ -123,6 +125,7 @@ npm run preview
 npm run lint
 npm run test
 npm run test:e2e
+npm run export:csv
 ```
 
 > В Windows cmd.exe команды совпадают: те же `npm install` и `npm run dev`.
@@ -181,54 +184,62 @@ npm run test:e2e
 
 ## CSV-выгрузка заявок
 
-Заявки хранятся в браузере (localStorage). Для демонстрации и приёмки есть **CSV-выгрузка** — её можно сделать двумя способами:
+Заявки, отправленные через форму, лежат в локальной SQLite-базе `.data/leads.sqlite`. **Node.js-скрипт** читает именно эту базу и выгружает заявки в CSV — без браузера, без внешних зависимостей (используется встроенный `node:sqlite`).
 
-1. **Из приложения.** Кнопка **«Скачать CSV»** в разделе «Мои заявки» собирает все заявки текущего браузера и скачивает файл `vibe-venture-leads.csv`. Основной и самый простой способ.
-2. **Скриптом.** `node scripts/export-leads-csv.mjs` читает JSON-файл (или переменную окружения) и пишет CSV. Удобно для приёмки и переноса данных; дополнительных зависимостей не требует — используется уже нужный для проекта Node.
+### Что делает скрипт
 
-**Колонки CSV:** `id`, `createdAt`, `name`, `email`, `project`, `stage`, `link`, `description`, `status`. Кодировка — UTF-8 с BOM (чтобы Excel в Windows корректно открывал кириллицу), разделитель — `;`.
+```bash
+node scripts/export-leads-csv-sqlite.mjs            # .data/leads.sqlite → vibe-venture-leads.csv
+npm run export:csv                                   # то же самое
+```
+
+- **База по умолчанию:** `.data/leads.sqlite` (та же, в которую пишет форма). Путь можно переопределить аргументом или переменными `VIBE_LEADS_DB_DIR` / `VIBE_LEADS_DB_FILE`.
+- **Файл по умолчанию:** `vibe-venture-leads.csv` в корне проекта. Можно указать свой вторым аргументом.
+- **Порядок:** от старых заявок к новым. Флаг `--newest-first` переворачивает порядок.
+- **Колонки CSV:** `id`, `name`, `email`, `project`, `stage`, `link`, `description`, `createdAt`, `status` — сначала данные заявки, потом служебные.
+- **Пустая база — не ошибка:** скрипт создаёт CSV с одной строкой заголовка, печатает «Выгружено заявок: 0» и завершается с кодом 0. Если базы ещё нет — тоже пустой CSV с заголовком и подсказка отправить заявку через форму.
+
+Кодировка — UTF-8 с BOM (чтобы Excel в Windows корректно открывал кириллицу), разделитель — `;`. Результат можно открыть в Excel двойным кликом.
 
 ### macOS / Linux
 
-Способ 1 — в браузере: раздел «Мои заявки» → **«Скачать CSV»** → файл `vibe-venture-leads.csv` в папке загрузок.
-
-Способ 2 — скриптом из JSON-файла:
-
 ```bash
-# 1. положить заявки в leads.json (массив объектов или одна заявка)
-# 2. выполнить выгрузку
-node scripts/export-leads-csv.mjs leads.json vibe-venture-leads.csv
+# 1. выгрузить заявки из базы по умолчанию в vibe-venture-leads.csv
+node scripts/export-leads-csv-sqlite.mjs
+
+# 2. от своего файла базы и в свой CSV
+node scripts/export-leads-csv-sqlite.mjs .data/leads.sqlite my-leads.csv
+
+# 3. от новых заявок к старым
+node scripts/export-leads-csv-sqlite.mjs --newest-first
+
+# 4. другая база через переменные окружения
+VIBE_LEADS_DB_DIR=/tmp/vibe VIBE_LEADS_DB_FILE=leads.sqlite \
+  node scripts/export-leads-csv-sqlite.mjs
 ```
-
-Или через переменную окружения:
-
-```bash
-VIBE_LEADS_JSON='[{"name":"Анна","email":"anna@example.com","project":"Vision OCR","stage":"mvp"}]' \
-  node scripts/export-leads-csv.mjs
-```
-
-Если аргументы не указаны, скрипт берёт `leads.json` из корня проекта и пишет `vibe-venture-leads.csv` рядом с ним.
 
 ### Windows (PowerShell)
 
-Способ 1 — в браузере: раздел «Мои заявки» → **«Скачать CSV»** → файл `vibe-venture-leads.csv` в папке загрузок.
-
-Способ 2 — скриптом из JSON-файла:
-
 ```powershell
-# 1. положить заявки в leads.json (массив объектов или одна заявка)
-# 2. выполнить выгрузку
-node scripts/export-leads-csv.mjs leads.json vibe-venture-leads.csv
+# 1. выгрузить заявки из базы по умолчанию в vibe-venture-leads.csv
+node scripts/export-leads-csv-sqlite.mjs
+
+# 2. от своего файла базы и в свой CSV
+node scripts/export-leads-csv-sqlite.mjs .data/leads.sqlite my-leads.csv
+
+# 3. от новых заявок к старым
+node scripts/export-leads-csv-sqlite.mjs --newest-first
+
+# 4. другая база через переменные окружения
+$env:VIBE_LEADS_DB_DIR = "$env:TEMP\vibe"
+$env:VIBE_LEADS_DB_FILE = "leads.sqlite"
+node scripts/export-leads-csv-sqlite.mjs
 ```
 
-Через переменную окружения:
+### Отдельная выгрузка из браузера и из JSON
 
-```powershell
-$env:VIBE_LEADS_JSON = '[{"name":"Анна","email":"anna@example.com","project":"Vision OCR","stage":"mvp"}]'
-node scripts/export-leads-csv.mjs
-```
-
-Открыть результат в Excel можно двойным кликом по `vibe-venture-leads.csv` — BOM в начале файла уже есть.
+- **Из приложения:** кнопка **«Скачать CSV»** в разделе «Мои заявки» собирает заявки текущего браузера (localStorage) и скачивает `vibe-venture-leads.csv`. Это другой источник данных — он не читает SQLite.
+- **Из JSON (старый скрипт):** `node scripts/export-leads-csv.mjs [input.json] [output.csv]` — читает JSON-файл или переменную `VIBE_LEADS_JSON` и пишет CSV с теми же колонками. Полезно для переноса заявок между машинами.
 
 ---
 

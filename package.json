@@ -10,8 +10,9 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "test:e2e": "playwright test"
+        "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "export:csv": "node scripts/export-leads-csv-sqlite.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
