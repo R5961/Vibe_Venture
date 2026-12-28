@@ -1,6 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, ViteDevServer } from 'vite';
 import { parseLeadPayload } from '../src/features/leads/leadSchema.ts';
+import {
+  LeadsStorageError,
+  createSqliteLeadStore,
+  defaultLeadsDbPath,
+  type SqliteLeadStore,
+  type StoredLeadRecord,
+} from './leadsSqliteStore.ts';
 
 /**
  * Серверный API-роут Vibe Venture: `POST /api/leads`.
@@ -9,31 +16,27 @@ import { parseLeadPayload } from '../src/features/leads/leadSchema.ts';
  * HTTP-эндпоинт без отдельного бэкенда. Обязательная Zod-проверка стоит здесь,
  * до сохранения: некорректная заявка в хранилище не попадает.
  *
+ * Хранилище — локальная SQLite-база (`.data/leads.sqlite`, см.
+ * `plugins/leadsSqliteStore.ts`). Запись в неё идёт только после успешной
+ * серверной Zod-валидации.
+ *
  * Тексты исключений наружу не отдаём — только понятные сообщения и коды.
  */
 
 export const LEADS_API_PATH = '/api/leads';
 const MAX_BODY_BYTES = 64 * 1024;
 
-export interface StoredLeadRecord {
-  id: string;
-  createdAt: string;
-  name: string;
-  email: string;
-  project: string;
-  stage: string;
-  link: string;
-  description: string;
-  status: 'sent';
-  source: 'api';
-}
+export type { StoredLeadRecord };
 
 /** Хранилище серверной стороны. Подменяется в тестах. */
 export interface LeadStore {
   add(lead: StoredLeadRecord): void;
   list(): StoredLeadRecord[];
+  count?(): number;
+  close?(): void;
 }
 
+/** Хранилище в памяти: используется в unit-тестах, не в dev/preview-сервере. */
 export function createMemoryLeadStore(): LeadStore {
   const items: StoredLeadRecord[] = [];
   return {
@@ -43,26 +46,43 @@ export function createMemoryLeadStore(): LeadStore {
     list() {
       return [...items];
     },
+    count() {
+      return items.length;
+    },
   };
 }
 
-let cachedStore: LeadStore | null = null;
+let cachedStore: SqliteLeadStore | null = null;
 
-/** Экземпляр хранилища живёт столько же, сколько dev/preview-сервер. */
+/**
+ * Экземпляр SQLite-хранилища живёт столько же, сколько dev/preview-сервер.
+ * Если открыть базу не удалось, ошибка дойдёт до обработчика запроса
+ * и превратится в понятный 503.
+ */
 function getStore(): LeadStore {
-  if (!cachedStore) cachedStore = createMemoryLeadStore();
+  if (!cachedStore) cachedStore = createSqliteLeadStore();
   return cachedStore;
 }
 
 /** Сбрасывает хранилище (для перезапуска плагина и тестов). */
 export function resetLeadStoreForTests(): void {
+  cachedStore?.close();
   cachedStore = null;
+}
+
+/** Открыть SQLite-базу по явному пути (для тестов и скриптов приёмки). */
+export function useSqliteLeadStoreForTests(dbPath: string = defaultLeadsDbPath()): LeadStore {
+  resetLeadStoreForTests();
+  cachedStore = createSqliteLeadStore(dbPath);
+  return cachedStore;
 }
 
 const VALIDATION_MESSAGE = 'Проверьте заполнение формы: в заявке есть ошибки.';
 const PAYLOAD_MESSAGE = 'Не удалось разобрать данные заявки. Обновите страницу и попробуйте ещё раз.';
 const TOO_LARGE_MESSAGE = 'Заявка слишком большая. Сократите описание и попробуйте ещё раз.';
 const INTERNAL_MESSAGE = 'Не удалось сохранить заявку. Попробуйте ещё раз чуть позже.';
+const STORAGE_MESSAGE =
+  'Не удалось сохранить заявку в локальное хранилище. Попробуйте ещё раз чуть позже.';
 
 function sendJson(
   res: ServerResponse,
@@ -104,13 +124,33 @@ export interface ApiResponseLike {
   body: unknown;
 }
 
+/**
+ * Достаёт хранилище для запроса. Открытие базы может не удаться — тогда
+ * возвращается готовый ответ 503, а не исключение наружу.
+ */
+function resolveStore(store?: LeadStore): { ok: true; store: LeadStore } | { ok: false; response: ApiResponseLike } {
+  if (store) return { ok: true, store };
+  try {
+    return { ok: true, store: getStore() };
+  } catch (error) {
+    if (error instanceof LeadsStorageError) {
+      return { ok: false, response: { status: 503, body: { ok: false, message: STORAGE_MESSAGE } } };
+    }
+    return { ok: false, response: { status: 500, body: { ok: false, message: INTERNAL_MESSAGE } } };
+  }
+}
+
 /** Чистая функция: обработка HTTP-запроса к роуту заявок. */
 export async function handleLeadsRequest(
   method: string,
   rawBody: string,
-  store: LeadStore = getStore(),
+  store?: LeadStore,
 ): Promise<ApiResponseLike> {
   if (method === 'POST') {
+    const resolved = resolveStore(store);
+    if (!resolved.ok) return resolved.response;
+    const leadStore = resolved.store;
+
     if (rawBody.length > MAX_BODY_BYTES) {
       return { status: 413, body: { ok: false, message: TOO_LARGE_MESSAGE } };
     }
@@ -139,7 +179,17 @@ export async function handleLeadsRequest(
       status: 'sent',
       source: 'api',
     };
-    store.add(record);
+
+    try {
+      leadStore.add(record);
+    } catch (error) {
+      // Ошибка записи в SQLite не должна выглядеть как 500 «что-то сломалось»:
+      // отдаём 503 и понятное сообщение, заявка при этом не считается принятой.
+      if (error instanceof LeadsStorageError) {
+        return { status: 503, body: { ok: false, message: STORAGE_MESSAGE } };
+      }
+      return { status: 500, body: { ok: false, message: INTERNAL_MESSAGE } };
+    }
 
     return {
       status: 201,
@@ -153,7 +203,18 @@ export async function handleLeadsRequest(
   }
 
   if (method === 'GET') {
-    return { status: 200, body: { ok: true, items: store.list() } };
+    const resolved = resolveStore(store);
+    if (!resolved.ok) return resolved.response;
+
+    try {
+      const items = resolved.store.list();
+      return { status: 200, body: { ok: true, items } };
+    } catch (error) {
+      if (error instanceof LeadsStorageError) {
+        return { status: 503, body: { ok: false, message: STORAGE_MESSAGE } };
+      }
+      return { status: 500, body: { ok: false, message: INTERNAL_MESSAGE } };
+    }
   }
 
   return {
@@ -217,6 +278,10 @@ function attachMiddleware(server: ViteDevServer['middlewares']): void {
         sendJson(res, 413, { ok: false, message: TOO_LARGE_MESSAGE });
         return;
       }
+      if (error instanceof LeadsStorageError) {
+        sendJson(res, 503, { ok: false, message: STORAGE_MESSAGE });
+        return;
+      }
       sendJson(res, 500, { ok: false, message: INTERNAL_MESSAGE });
     }
   });
@@ -228,9 +293,11 @@ export function leadsApiPlugin(): Plugin {
     name: 'vibe-venture-leads-api',
     configureServer(server) {
       attachMiddleware(server.middlewares);
+      server.httpServer?.on('close', () => resetLeadStoreForTests());
     },
     configurePreviewServer(server) {
       attachMiddleware(server.middlewares);
+      server.httpServer?.on('close', () => resetLeadStoreForTests());
     },
   };
 }

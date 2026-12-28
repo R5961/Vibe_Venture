@@ -31,4 +31,7 @@ Thumbs.db
 leads.json
 vibe-venture-leads.csv
 
+# локальная SQLite-база заявок (создаётся при первом запуске сервера)
+.data/
+
 
